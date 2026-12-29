@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.16)
+project(Ospery LANGUAGES CXX)
+find_package(OpenMP REQUIRED)
+option(OSPERY_SEAL "Build the standalone SEAL document benchmark" ON)
+
+# Each executable owns its main function and its measurement boundaries.
+function(ospery_target name source)
+    add_executable(${name} src/${source})
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    target_compile_options(${name} PRIVATE -O3 -march=native)
+    target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
+endfunction()
+ospery_target(ospery ospery.cpp)
+ospery_target(retrieval retrieval_beta.cpp)
+# The encrypted bias control changes only the PQ denominator.
+ospery_target(retrieval_no_bias retrieval_beta.cpp)
+target_compile_definitions(retrieval_no_bias PRIVATE OSPERY_NO_BIAS)
+ospery_target(quality quality.cpp)
+ospery_target(ablation ablation.cpp)
+
+if(OSPERY_SEAL)
+    find_package(SEAL 4.3 CONFIG REQUIRED)
+    ospery_target(subpir_seal subpir_bench.cpp)
+    target_compile_definitions(subpir_seal PRIVATE OSPERY_SUBPIR_SEAL)
+    target_link_libraries(subpir_seal PRIVATE SEAL::seal)
+endif()
