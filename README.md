@@ -26,18 +26,6 @@ cmake --build build --parallel 4
 python3 scripts/smoke.py
 ```
 
-The smoke test runs without a dataset. Look for `SELFTEST PASSED` and `SEAL document test passed`. Allow several GiB of free memory.
-
-To build only the native programs on a machine without SEAL, use this alternative.
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOSPERY_SEAL=OFF
-cmake --build build --parallel 4
-./build/ospery selftest threads=32 cthreads=1
-```
-
-The build uses `-O3 -march=native`. Compile on the target machine. The `--parallel 4` option controls compilation jobs. Set the runtime thread counts with `threads` and `cthreads`.
-
 | Program | Purpose |
 |---|---|
 | `build/retrieval` | Encrypted vector search with bias correction, including local re-ranking |
@@ -93,19 +81,6 @@ The experiments use ring degree `N=4096`, plaintext modulus `p=256`, three SIBF 
 With `R1=4`, the client retrieves up to 160 embeddings for `u=40` or 192 for `u=48`. The preparation scripts export the four-record layout. Changing `R1` requires a matching layout.
 
 ## Datasets
-
-If you already have an index, skip to [Run Examples](#run-examples). If you have row-aligned float32 arrays `base.npy` and `query.npy`, skip the raw data conversion and build the index directly.
-
-Install the Python dependencies used for vector preparation.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install numpy==1.24.4 faiss-cpu==1.8.0.post1 h5py==3.11.0
-```
-
-Place each dataset under `data/<dataset>/raw/` using the lowercase dataset name below.
-
 | Dataset | Source | Required files relative to the raw directory |
 |---|---|---|
 | `sift1m` | [TEXMEX SIFT](http://corpus-texmex.irisa.fr/) | Extract `sift.tar.gz` to obtain `sift/sift_base.fvecs` and `sift/sift_query.fvecs` |
@@ -115,29 +90,6 @@ Place each dataset under `data/<dataset>/raw/` using the lowercase dataset name 
 | `msmarco` | [MS MARCO Document](https://microsoft.github.io/msmarco/Datasets.html) | `msmarco-docs.tsv.gz`, `msmarco-docdev-queries.tsv`, and `msmarco-docdev-qrels.tsv` |
 | `sift5m` | [BIGANN](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/base.1B.u8bin) | Save the first 640,000,008 bytes, including the header, as `base.first5m.u8bin`. Prepare SIFT1M queries first |
 
-For SIFT1M, Deep1M, LAION, or SIFT5M, run the converter for the selected dataset.
-
-```bash
-python3 scripts/make_vectors.py sift1m
-```
-
-For NQ and MS MARCO, place the [TAS-B model and tokenizer](https://huggingface.co/sentence-transformers/msmarco-distilbert-base-tas-b) in `data/models/tas-b/`. The MS MARCO experiment used revision `b12d9352e776979147078a8975a4885042984fd1`. Run only the encoder for the dataset you need.
-
-```bash
-python3 -m pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
-python3 -m pip install pandas==2.0.3 transformers==4.46.3 tokenizers==0.20.3
-python3 scripts/encode_nq.py nq
-python3 scripts/encode_msmarco.py
-```
-
-Both encoders use FP32 CLS embeddings on the CPU. NQ uses maximum query and document lengths of 64 and 256 tokens. MS MARCO uses 512 tokens for both, the math SDPA backend, and the first 1,000 positively judged dev queries in lexicographic query ID order.
-
-Build an index in a new output directory. The script L2-normalizes the vectors, computes exact nearest neighbors, trains the coarse centroids and PQ codebooks, and exports the bias factors, SQ8 records, and column layout.
-
-```bash
-mkdir -p runs
-python3 scripts/prepare.py sift1m data/sift1m indexes/sift1m > runs/sift1m.index.log
-```
 
 ## Run Examples
 
@@ -184,20 +136,6 @@ python3 scripts/two_round.py runs/sift1m-full.log
 
 The `ospery` program considers the top K re-ranked IDs and may return fewer documents if a column cannot be decoded. The `ablation` program with `substitution=1` scans further down the ranking to fill missing positions. Set `substitution=0` to evaluate fixed targets.
 
-### MS MARCO Document
-
-Evaluate the top-10 rankings against the official relevance judgments. The reported accuracy uses 1,000 queries. The encrypted timing sample covers the first 297 queries.
-
-```bash
-mkdir -p runs
-./build/quality data=indexes/msmarco score=legacy u=48 nq=1000 \
-  threads=1 cthreads=1 > runs/ms-quality.log
-python3 scripts/mrr.py runs/ms-quality.log data/msmarco/qrels.json
-
-./build/retrieval data=indexes/msmarco u=48 nq=297 threads=32 cthreads=1 \
-  rng=os > runs/ms-encrypted.log
-python3 scripts/mrr.py runs/ms-encrypted.log data/msmarco/qrels.json --count 297
-```
 
 ### Standalone SuBPIR
 
@@ -218,44 +156,6 @@ python3 scripts/doc_bench.py scalability runs/scalability
 
 Each command requires a new output directory and writes one log per configuration plus `summary.csv`. The efficiency sweep runs 10 batches per configuration. The scalability sweep measures only the document round.
 
-## Environment Variables
 
-| Variable | Meaning | Recommended value |
-|---|---|---|
-| `OMP_NUM_THREADS` | OpenMP default and Faiss index preparation threads | `32` |
-| `OMP_WAIT_POLICY` | Waiting policy for idle OpenMP workers | `passive` |
-| `OPENBLAS_NUM_THREADS` | Threads per OpenBLAS operation | `1` |
-| `BS` | CPU batch size for the NQ encoder | `128` |
-| `LIMIT` | NQ corpus limit for debugging, retaining judged passages | `0` for the full corpus |
-
-```bash
-export OMP_NUM_THREADS=32 OMP_WAIT_POLICY=passive OPENBLAS_NUM_THREADS=1
-```
-
-Set these variables before preparing the index or running the examples. The C++ programs set server and client thread counts separately at runtime.
-
-## Output Fields
-
-Times are in seconds. Communication uses decimal MB (1 MB = 1,000,000 bytes). Fields ending in `_B` count bytes.
-
-| Field | Meaning |
-|---|---|
-| `R1_SETUP` | Database layout, setup time, client index, and preprocessing payload sizes |
-| `R1Q` / `R1_RESULT` | Per-query measurements and the encrypted vector search summary |
-| `recall10` | Recall@10 against exact vector neighbors. Use `mrr.py` for MS MARCO MRR@10 |
-| `step1` / `rerank` | Local candidate selection and SQ8 re-ranking |
-| `lin_cli` / `lin_srv` / `lin_dec` | Per-query offline preparation for secret encryption, server evaluation, and client decryption |
-| `r1_cli` / `r1_srv` | Client and server computation in the embedding round |
-| `critical` | Online computation, excluding query-independent preprocessing |
-| `up_B` / `down_B` | Online request and response payloads |
-| `exact` / `complete` | Correct recovery of returned records and delivery of all K requested results, respectively |
-| `ABLATION_Q` | Per-query embedding and document costs, including separate `r1_comp_s` and `r2_comp_s` |
-| `SEAL_NOISE` | Remaining BFV noise budget in bits for the standalone SEAL benchmark |
-| `latency_s` | Modeled latency at 100 Mbps with a 50 ms round-trip time |
-
-## Notes
-
-- The vector search summary uses median online computation. The standalone document benchmark uses batch means. Modeled latency equals online computation plus the total online bytes divided by 12,500,000 plus 0.05 seconds per online round.
-- Amortized offline cost equals one-time setup divided by 1,000 plus mean per-query preparation. In the joint two-round program, both rounds share one fresh secret and one LinPIR preparation per query.
 - Use `rng=os` for measurements. Keep `rng=fixed` for debugging. Check the startup log for `SYNTHETIC` when verifying the document source.
 - The programs print result IDs for evaluation. Keep the logs private when working with sensitive inputs. Large runs can require tens of GiB of RAM.
